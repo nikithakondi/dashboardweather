@@ -1,0 +1,320 @@
+from IPython.display import HTML
+
+html_content = """
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Dynamic Weather Dashboard</title>
+  <style>
+    :root{
+      --bg:#0f1724; --card:#0b1320; --muted:#9aa4b2; --accent:#4fc3f7;
+      --glass: rgba(255,255,255,0.03);
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial;
+    }
+    *{box-sizing:border-box}
+    body{
+      margin:0; min-height:100vh; background:linear-gradient(180deg,#071126 0%, #042033 100%); color:#e6eef6;
+      display:flex; align-items:center; justify-content:center; padding:24px;
+    }
+    .container{
+      width:100%; max-width:1100px; background:var(--card); border-radius:12px; padding:20px;
+      box-shadow: 0 8px 30px rgba(2,6,23,0.6); border:1px solid rgba(255,255,255,0.03);
+      display:grid; grid-template-columns: 380px 1fr; gap:18px;
+    }
+    @media (max-width:900px){ .container{ grid-template-columns: 1fr; } }
+    .panel{
+      background:var(--glass); padding:16px; border-radius:10px; border:1px solid rgba(255,255,255,0.02);
+    }
+    .search-row{ display:flex; gap:8px; margin-bottom:12px; }
+    input[type="text"]{
+      flex:1; padding:10px 12px; border-radius:8px; border:1px solid rgba(255,255,255,0.04);
+      background:transparent; color:inherit; outline:none; font-size:15px;
+    }
+    button{
+      background:linear-gradient(180deg,var(--accent), #2fb0de); color:#052027; border:none; border-radius:8px;
+      padding:8px 12px; font-weight:600; cursor:pointer;
+    }
+    .btn-ghost{ background:transparent; border:1px solid rgba(255,255,255,0.06); color:var(--muted); }
+    .current-weather{ display:flex; gap:14px; align-items:center; }
+    .weather-icon{
+      width:96px; height:96px; background:rgba(255,255,255,0.03); border-radius:12px; display:flex;
+      align-items:center; justify-content:center; font-size:44px;
+    }
+    .temp{ font-size:36px; font-weight:700; }
+    .meta{ color:var(--muted); font-size:13px; margin-top:6px; }
+    .forecast{ display:flex; gap:8px; margin-top:12px; overflow:auto; padding-bottom:6px; }
+    .day-card{ min-width:110px; background:rgba(255,255,255,0.02); padding:10px; border-radius:8px; text-align:center; }
+    .small{ font-size:13px; color:var(--muted); }
+    .row { display:flex; gap:10px; align-items:center; justify-content:space-between; }
+    .recent { margin-top:12px; display:flex; flex-direction:column; gap:8px; }
+    .recent button { background:transparent; border:1px dashed rgba(255,255,255,0.03); color:var(--muted); padding:8px; border-radius:8px; text-align:left; }
+    .footer-note{ color:var(--muted); font-size:13px; margin-top:10px; }
+    .loader{ width:28px; height:28px; border-radius:50%; border:4px solid rgba(255,255,255,0.06); border-top-color:var(--accent); animation:spin 1s linear infinite; }
+    @keyframes spin{ to{ transform:rotate(360deg);} }
+    .error{ color:#ffb4b4; background:rgba(255,80,80,0.06); padding:8px; border-radius:8px; font-size:14px; }
+  </style>
+</head>
+<body>
+  <div class="container" role="application" aria-label="Dynamic Weather Dashboard">
+    <div class="panel" style="display:flex;flex-direction:column;">
+      <div class="row" style="align-items:center;margin-bottom:10px">
+        <div style="font-size:18px;font-weight:700">Weather Dashboard</div>
+        <div style="color:var(--muted);font-size:13px">Live data · OpenWeatherMap</div>
+      </div>
+
+      <div class="search-row" role="search">
+        <input id="city-input" placeholder="Enter city (e.g., Mumbai)" aria-label="City input" />
+        <button id="search-btn">Search</button>
+        <button id="geo-btn" class="btn-ghost" title="Use my location">Use my location</button>
+      </div>
+
+      <div id="status" style="min-height:38px"></div>
+
+      <div id="current" style="margin-top:12px"></div>
+
+      <div class="footer-note">Tip: click a recent city to load it again. Forecast is 5-day summary from 3-hour data.</div>
+
+      <div style="margin-top:auto;">
+        <div style="font-size:13px;margin-top:10px;color:var(--muted)">Recent searches</div>
+        <div id="recent" class="recent" aria-live="polite"></div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+        <div style="font-weight:700">Forecast & Details</div>
+        <div id="last-updated" class="small"></div>
+      </div>
+
+      <div id="forecast-wrapper">
+        <div id="forecast" class="forecast"></div>
+        <div id="details" style="margin-top:12px"></div>
+      </div>
+    </div>
+  </div>
+
+<script>
+(async function(){
+  const API_KEY = 'YOUR_API_KEY_HERE'; // <-- REPLACE with your OpenWeatherMap API key
+  const $ = id => document.getElementById(id);
+  const input = $('city-input'), searchBtn = $('search-btn'), geoBtn = $('geo-btn');
+  const statusEl = $('status'), currentEl = $('current'), forecastEl = $('forecast'), detailsEl = $('details'), recentEl = $('recent'), lastUpdatedEl = $('last-updated');
+
+  // Utility helpers
+  function setStatus(node) { statusEl.innerHTML = ''; statusEl.appendChild(node); }
+  function showLoading(){ setStatus(createLoader()); }
+  function createLoader(){ const d=document.createElement('div'); d.className='loader'; return d; }
+  function showError(msg){ statusEl.innerHTML = `<div class="error">${msg}</div>`; }
+  function formatDate(ts){ const d = new Date(ts*1000); return d.toLocaleString(); }
+  function groupByDay(list){
+    // list: forecast entries with dt (seconds)
+    const map = {};
+    for(const it of list){
+      const date = new Date(it.dt*1000);
+      const key = date.toISOString().slice(0,10);
+      if(!map[key]) map[key]=[];
+      map[key].push(it);
+    }
+    // produce array sorted by date
+    return Object.keys(map).sort().map(k=>({date:k, items:map[k]}));
+  }
+  function getDailySummary(day){
+    // returns {min, max, icon, desc}
+    const temps = day.items.map(i=>i.main.temp);
+    const min = Math.min(...temps), max = Math.max(...temps);
+    // choose the midday or first item icon
+    const midItem = day.items[Math.floor(day.items.length/2)];
+    const icon = midItem.weather[0].icon, desc = midItem.weather[0].description;
+    return {min,max,icon,desc};
+  }
+
+  // Local storage for recent searches
+  const RECENT_KEY = 'weather_dashboard_recent';
+  function loadRecent(){ try{ return JSON.parse(localStorage.getItem(RECENT_KEY)||'[]'); }catch(e){return [];} }
+  function saveRecent(q){
+    if(!q) return;
+    let arr = loadRecent();
+    arr = arr.filter(x=>x.toLowerCase()!==q.toLowerCase());
+    arr.unshift(q);
+    if(arr.length>6) arr = arr.slice(0,6);
+    localStorage.setItem(RECENT_KEY, JSON.stringify(arr));
+    renderRecent();
+  }
+  function renderRecent(){
+    const arr = loadRecent();
+    recentEl.innerHTML = '';
+    if(arr.length===0){ recentEl.innerHTML = '<div class="small" style="color:var(--muted)">No recent searches</div>'; return; }
+    for(const city of arr){
+      const btn = document.createElement('button');
+      btn.textContent = city;
+      btn.onclick = ()=> fetchByCity(city);
+      recentEl.appendChild(btn);
+    }
+  }
+  renderRecent();
+
+  // API calls
+  async function fetchWeatherByCoords(lat, lon, label){
+    showLoading();
+    try{
+      // Current weather
+      const curRes = await fetch(`https://api.openweathermap.org/data/2.5/weather?lat=${lat}&lon=${lon}&appid=${API_KEY}&units=metric`);
+      if(!curRes.ok) throw new Error('Failed to fetch current weather');
+      const cur = await curRes.json();
+
+      // Forecast (3-hourly)
+      const fcRes = await fetch(`https://api.openweathermap.org/data/2.5/forecast?lat=${lat}&lon=${lon}&appid=${API_KEY}&units=metric`);
+      if(!fcRes.ok) throw new Error('Failed to fetch forecast');
+      const fc = await fcRes.json();
+
+      renderAll(cur, fc, label || cur.name);
+      saveRecent(label || cur.name);
+    }catch(err){
+      console.error(err);
+      showError('Could not fetch weather. Check API key, network, or city.');
+    }
+  }
+
+  async function fetchByCity(city){
+    if(!city) { showError('Please enter a city name.'); return; }
+    input.value = city;
+    showLoading();
+    try{
+      // Use weather endpoint to get coordinates
+      const res = await fetch(`https://api.openweathermap.org/data/2.5/weather?q=${encodeURIComponent(city)}&appid=${API_KEY}&units=metric`);
+      if(!res.ok){
+        if(res.status===404) throw new Error('City not found');
+        throw new Error('Network error');
+      }
+      const cur = await res.json();
+      // Now get forecast by city name (fallback) or use coords - we'll use coords for forecast consistency
+      const lat = cur.coord.lat, lon = cur.coord.lon;
+      const fcRes = await fetch(`https://api.openweathermap.org/data/2.5/forecast?lat=${lat}&lon=${lon}&appid=${API_KEY}&units=metric`);
+      if(!fcRes.ok) throw new Error('Forecast fetch failed');
+      const fc = await fcRes.json();
+
+      renderAll(cur, fc, cur.name);
+      saveRecent(cur.name);
+    }catch(err){
+      console.error(err);
+      if(err.message === 'City not found') showError('City not found. Check spelling.');
+      else showError('Failed to fetch city weather. Check API key & network.');
+    }
+  }
+
+  // Render UI
+  function renderAll(current, forecast, label){
+    statusEl.innerHTML = '';
+    // current
+    currentEl.innerHTML = '';
+    const cw = document.createElement('div'); cw.className = 'current-weather';
+    const iconCode = current.weather[0].icon;
+    const iconUrl = `https://openweathermap.org/img/wn/${iconCode}@2x.png`;
+    cw.innerHTML = `
+      <div class="weather-icon" role="img" aria-label="${current.weather[0].description}">
+        <img src="${iconUrl}" alt="${current.weather[0].description}" style="width:80px;height:80px"/>
+      </div>
+      <div style="flex:1">
+        <div style="display:flex;align-items:center;justify-content:space-between">
+          <div>
+            <div style="font-weight:700;font-size:18px">${label} <span style="color:var(--muted);font-weight:500;font-size:13px"> — ${current.sys.country||''}</span></div>
+            <div class="meta">${current.weather[0].description}</div>
+          </div>
+          <div style="text-align:right">
+            <div class="temp">${Math.round(current.main.temp)}°C</div>
+            <div class="meta">Feels like ${Math.round(current.main.feels_like)}°C</div>
+          </div>
+        </div>
+
+        <div style="display:flex;gap:12px;margin-top:10px" class="small meta">
+          <div>Humidity: ${current.main.humidity}%</div>
+          <div>Wind: ${current.wind.speed} m/s</div>
+          <div>Pressure: ${current.main.pressure} hPa</div>
+        </div>
+      </div>
+    `;
+    currentEl.appendChild(cw);
+
+    // forecast summary - take first 5 distinct days from forecast list
+    forecastEl.innerHTML = '';
+    const grouped = groupByDay(forecast.list);
+    // We want next 5 days (excluding today optionally). Keep max 5 groups.
+    const todayKey = new Date().toISOString().slice(0,10);
+    const nextDays = grouped.filter(g=>g.date >= todayKey).slice(0,5);
+    for(const day of nextDays){
+      const summary = getDailySummary(day);
+      const dayName = new Date(day.date).toLocaleDateString(undefined,{weekday:'short', month:'short', day:'numeric'});
+      const el = document.createElement('div'); el.className='day-card';
+      el.innerHTML = `
+        <div style="font-weight:700">${dayName}</div>
+        <div style="margin:6px 0"><img src="https://openweathermap.org/img/wn/${summary.icon}@2x.png" alt="${summary.desc}" style="width:48px;height:48px"/></div>
+        <div style="font-weight:600">${Math.round(summary.max)}° / ${Math.round(summary.min)}°</div>
+        <div class="small" style="margin-top:6px">${summary.desc}</div>
+      `;
+      forecastEl.appendChild(el);
+    }
+
+    // details: show sunrise/sunset, coordinates, and small table of next few timestamps
+    const sunRise = current.sys?.sunrise ? new Date(current.sys.sunrise*1000).toLocaleTimeString() : '-';
+    const sunSet = current.sys?.sunset ? new Date(current.sys.sunset*1000).toLocaleTimeString() : '-';
+    detailsEl.innerHTML = `
+      <div style="display:flex;gap:12px;flex-wrap:wrap">
+        <div class="small">Coordinates: ${current.coord.lat.toFixed(3)}, ${current.coord.lon.toFixed(3)}</div>
+        <div class="small">Sunrise: ${sunRise}</div>
+        <div class="small">Sunset: ${sunSet}</div>
+        <div class="small">Visibility: ${current.visibility ?? 'N/A'} m</div>
+      </div>
+
+      <div style="margin-top:12px;">
+        <div style="font-weight:700;margin-bottom:8px">Near-term (3-hour) forecast</div>
+        <div style="display:flex;gap:8px;overflow:auto;padding-bottom:6px;">
+          ${forecast.list.slice(0,8).map(item=>{
+            const t = new Date(item.dt*1000).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+            return `<div style="min-width:120px;background:rgba(255,255,255,0.02);padding:8px;border-radius:8px;text-align:center">
+              <div class="small">${t}</div>
+              <div style="margin:6px 0"><img src="https://openweathermap.org/img/wn/${item.weather[0].icon}.png" alt="${item.weather[0].description}"/></div>
+              <div style="font-weight:600">${Math.round(item.main.temp)}°C</div>
+              <div class="small">${item.weather[0].description}</div>
+            </div>`;
+          }).join('')}
+        </div>
+      </div>
+    `;
+
+    lastUpdatedEl.textContent = 'Updated: ' + new Date().toLocaleTimeString();
+  }
+
+  // Event wiring
+  searchBtn.addEventListener('click', ()=> fetchByCity(input.value.trim()));
+  input.addEventListener('keypress', (e)=> { if(e.key === 'Enter') fetchByCity(input.value.trim()); });
+
+  geoBtn.addEventListener('click', ()=>{
+    if(!navigator.geolocation){ showError('Geolocation not supported by your browser.'); return; }
+    showLoading();
+    navigator.geolocation.getCurrentPosition(async pos=>{
+      const lat = pos.coords.latitude, lon = pos.coords.longitude;
+      await fetchWeatherByCoords(lat, lon, 'My Location');
+    }, err=>{
+      console.error(err);
+      showError('Failed to get your location. Grant permission and try again.');
+    }, {timeout:10000});
+  });
+
+  // On load: if there is recent search, load first one; otherwise try geolocation
+  const rec = loadRecent();
+  if(rec.length>0){
+    fetchByCity(rec[0]);
+  } else {
+    // try geolocation optionally (comment out if undesired)
+    // navigator.geolocation.getCurrentPosition(pos=> fetchWeatherByCoords(pos.coords.latitude,pos.coords.longitude,'My Location'), ()=> {/*ignore*/});
+  }
+
+})();
+</script>
+</body>
+</html>
+"""
+
+display(HTML(html_content))
